@@ -1,11 +1,4 @@
-import os
 from pathlib import Path
-
-MAX_FILE_SIZE_MB = int(os.environ.get("MAX_FILE_SIZE_MB",2048))
-MAX_TEXT_LENGTH = int(os.environ.get("MAX_TEXT_LENGTH", 5000))
-DEFAULT_TTL_MINUTES = int(os.environ.get("DEFAULT_TTL_MINUTES", 120))
-MAX_TTL_MINUTES = int(os.environ.get("MAX_TTL_MINUTES", 120))
-
 
 BASE_DIR = Path(__file__).parent
 UPLOADS_DIR = BASE_DIR / "uploads"
@@ -17,6 +10,15 @@ if not FRONTEND_DIR.exists():
 
 DB_PATH = DB_DIR / "pneuma.db"
 
+
+# key: (min, max) allowed values
+APP_SETTINGS_LIMITS = {
+    "signups_enabled": (0, 1),
+    "max_file_size_mb": (1, 51200),
+    "max_text_length": (1, 1000000),
+    "default_ttl_minutes": (1, 43200),
+    "max_ttl_minutes": (1, 43200),
+}
 
 def init_directories():
     UPLOADS_DIR.mkdir(exist_ok=True)

@@ -4,8 +4,6 @@ from datetime import datetime
 from contextlib import closing
 from config import DB_PATH, UPLOADS_DIR
 
-
-
 def init_db():
     try:
         with closing(sqlite3.connect(DB_PATH)) as conn:
@@ -18,6 +16,22 @@ def init_db():
                 role TEXT NOT NULL
                 )
                 """)
+            
+            conn.execute("""
+                         CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+                )
+                """)
+            conn.execute("""
+                         INSERT OR IGNORE INTO app_settings (key, value) VALUES 
+                         ('signups_enabled', '1'),
+                         ('max_file_size_mb', '500'),
+                         ('max_text_length', '5000'),
+                         ('default_ttl_minutes', '120'),
+                         ('max_ttl_minutes', '120')
+                """)
+            
             conn.execute("""
                          CREATE TABLE IF NOT EXISTS entries (
                 id TEXT PRIMARY KEY,
@@ -33,6 +47,7 @@ def init_db():
                 FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
                 )
                 """)
+            
             conn.execute("""
                          CREATE TABLE IF NOT EXISTS sessions (
                 user_id TEXT NOT NULL,
@@ -58,7 +73,23 @@ def get_db():
     except sqlite3.OperationalError as e:
         print("Database error:", e)
         raise
+
+
     
+def select_app_settings(
+    conn: sqlite3.Connection
+):
+    rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
+    app_settings = {row["key"]:int(row["value"]) for row in rows}
+    return app_settings
+
+def update_app_setting(
+    key: str, 
+    value: int, 
+    conn:sqlite3.Connection
+):
+    conn.execute("UPDATE app_settings SET value = ? WHERE key = ?", [value, key])
+    conn.commit()
     
 async def cleanup_loop():
     while True:
@@ -86,7 +117,9 @@ def cleanup_expired():
         conn.execute("DELETE FROM sessions WHERE expires_at <= ?", [now])
         conn.commit()
 
-def db_has_users(conn: sqlite3.Connection):
+def db_has_users(
+    conn: sqlite3.Connection
+):
     return conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None        
 
 def setup_admin(
@@ -105,6 +138,17 @@ def setup_admin(
     conn.commit()
     return cursor.rowcount == 1
 
+def update_password_hash(
+    user_id: str,
+    password_hash: str,
+    conn: sqlite3.Connection
+):
+    conn.execute(
+        "UPDATE users SET password_hash = ? WHERE id = ?",
+        [password_hash, user_id],
+    )
+    conn.commit()
+    
 def insert_user(
     user_id: str, 
     username: str, 
@@ -118,7 +162,6 @@ def insert_user(
     )
     conn.commit()
 
-
 def insert_session_to_db(
     user_id: str, 
     token_hash: str, 
@@ -130,7 +173,16 @@ def insert_session_to_db(
        VALUES (?, ?, ?)
     """, [user_id, token_hash, expires_at])
     conn.commit()
-    
+
+def select_user_by_id(
+    user_id: str,
+    conn: sqlite3.Connection
+):    
+    return conn.execute("""
+       SELECT id, username, password_hash, role
+       FROM users
+       WHERE id = ?
+    """, [user_id]).fetchone()
 
 def select_user_by_username(
     username: str, 

@@ -1,6 +1,9 @@
-from fastapi import FastAPI, Depends, Header, HTTPException, Form, File, UploadFile
+from fastapi import FastAPI, Depends, Header, HTTPException, Form, File, UploadFile, Request
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
 from contextlib import asynccontextmanager
 from typing import Literal
 from datetime import datetime
@@ -12,9 +15,9 @@ import sqlite3
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 
-from config import init_directories, MAX_FILE_SIZE_MB, MAX_TEXT_LENGTH, DEFAULT_TTL_MINUTES, MAX_TTL_MINUTES, UPLOADS_DIR, FRONTEND_DIR
-from db import setup_admin, insert_user, db_has_users, init_db, get_db, cleanup_loop, select_user_by_username, delete_session_by_token_hash
-from auth import get_current_user, create_session, hash_token
+from config import init_directories, APP_SETTINGS_LIMITS, UPLOADS_DIR, FRONTEND_DIR
+from db import setup_admin, update_password_hash, insert_user, db_has_users, init_db, get_db, cleanup_loop, select_app_settings, update_app_setting, select_user_by_id, select_user_by_username, delete_session_by_token_hash
+from auth import get_current_user, require_admin, create_session, hash_token
 
 
 
@@ -22,7 +25,6 @@ from auth import get_current_user, create_session, hash_token
 async def lifespan(app:FastAPI):
     init_directories()
     init_db()
-    # get_current_user()
 
     task = asyncio.create_task(cleanup_loop())
     
@@ -31,6 +33,13 @@ async def lifespan(app:FastAPI):
     task.cancel()
 
 app = FastAPI(lifespan=lifespan)
+
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+@app.exception_handler(RateLimitExceeded)
+def rate_limited(request: Request, exc: RateLimitExceeded):
+  return JSONResponse({"detail": "Too many attempts, try again later"}, status_code=429)
+
 hasher = PasswordHasher()
 
 
@@ -39,21 +48,68 @@ def get_health():
   return {"status": "ok"}
 
 @app.get("/config")
-def get_config(conn: sqlite3.Connection = Depends(get_db)):
-  return {
-    "needs_setup": not db_has_users(conn),
-    "max_file_size_mb": MAX_FILE_SIZE_MB,
-    "max_text_length": MAX_TEXT_LENGTH,
-    "default_ttl_minutes": DEFAULT_TTL_MINUTES,
-    "max_ttl_minutes": MAX_TTL_MINUTES
-  }
+def get_config(
+  conn: sqlite3.Connection = Depends(get_db)
+  ):
+  app_settings = {"needs_setup": not db_has_users(conn)}
+  app_settings = app_settings | select_app_settings(conn)
+  return app_settings
 
-@app.post("/setup")
-def post_setup(
-  username: str = Form(...),
-  password: str = Form(...),
+  # return types{
+  #   "needs_setup": bool,
+  #   "signups_enabled": int, 
+  #   "max_file_size_mb": int,
+  #   "max_text_length": int,
+  #   "default_ttl_minutes": int,
+  #   "max_ttl_minutes": int,  
+  # }
+
+@app.get("/me")
+def get_me(
+  user_id: str = Depends(get_current_user),
   conn: sqlite3.Connection = Depends(get_db)
 ):
+  row = select_user_by_id(user_id, conn)
+  username = row["username"]
+  role = row["role"]
+  
+  return {
+    "username": username,
+    "role": role
+  }
+  
+@app.put("/me/password", status_code=204)
+@limiter.limit("5/minute")
+def put_me_password(
+  request: Request,
+  user_id: str = Depends(get_current_user),
+  current_password: str = Form(..., max_length=128),
+  new_password: str = Form(..., min_length=4, max_length=128),
+  conn: sqlite3.Connection = Depends(get_db)
+):
+  row = select_user_by_id(user_id, conn)
+  try:
+    hasher.verify(row["password_hash"], current_password)
+    
+  except VerifyMismatchError:
+    raise HTTPException(403, "Current password is incorrect")
+  
+  new_password_hash = hasher.hash(new_password)
+  
+  update_password_hash(user_id, new_password_hash, conn)
+  
+  
+@app.post("/setup")
+@limiter.limit("5/minute")
+def post_setup(
+  request: Request,
+  username: str = Form(..., min_length=1, max_length=16),
+  password: str = Form(..., min_length=4, max_length=128),
+  conn: sqlite3.Connection = Depends(get_db)
+):
+  username = username.strip()
+  if not username:
+    raise HTTPException(422, "Username can't be blank")
   user_id = str(uuid.uuid4())
   password_hash = hasher.hash(password)
   role = "admin"
@@ -66,11 +122,19 @@ def post_setup(
   return {"token" : create_session(user_id, conn)}
 
 @app.post("/register")
+@limiter.limit("5/minute")
 def post_register(
-  username: str = Form(...),
-  password: str = Form(...),
+  request: Request,
+  username: str = Form(..., min_length=1, max_length=16),
+  password: str = Form(..., min_length=4, max_length=128),
   conn: sqlite3.Connection = Depends(get_db)
 ):
+  app_settings = select_app_settings(conn)
+  if app_settings["signups_enabled"] == 0: # signups disabled
+    raise HTTPException(status_code=403, detail="Signups are disabled")
+  username = username.strip()
+  if not username:
+    raise HTTPException(422, "Username can't be blank")
   user_id = str(uuid.uuid4())
   password_hash = hasher.hash(password)
   role = "user"
@@ -84,11 +148,14 @@ def post_register(
 
 
 @app.post("/login")
+@limiter.limit("5/minute")
 def post_login(
-  username: str = Form(...),
-  password: str = Form(...),
+  request: Request,
+  username: str = Form(..., max_length=16),
+  password: str = Form(..., max_length=128),
   conn: sqlite3.Connection = Depends(get_db)
 ):
+  username = username.strip()
   row = select_user_by_username(username, conn)
   if row is None:
     raise HTTPException(401, "Invalid username or password")
@@ -102,10 +169,9 @@ def post_login(
   return {"token": create_session(row["id"], conn)}
 
 
-@app.post("/logout", status_code=204)
+@app.post("/logout", status_code=204, dependencies=[Depends(get_current_user)])
 def post_logout(
   authorization: str | None = Header(None),
-  user_id = Depends(get_current_user),
   conn: sqlite3.Connection = Depends(get_db)
   ):
     # get_current_user already returns 401 if missing, authorization is confirmed to be not None
@@ -113,8 +179,6 @@ def post_logout(
     raw_token = authorization[7:]
     token_hash = hash_token(raw_token)
     delete_session_by_token_hash(token_hash, conn)
-
-
 
 
 @app.get("/entries")
@@ -163,10 +227,16 @@ async def post_entries(
   type: Literal["text", "file"] = Form(...),
   file: UploadFile | None = File(None),
   text: str | None = Form(None),
-  ttl_minutes: int = Form(DEFAULT_TTL_MINUTES, ge=1, le=MAX_TTL_MINUTES),
+  ttl_minutes: int = Form(None, ge=1),
   user_id: str = Depends(get_current_user),
   conn: sqlite3.Connection = Depends(get_db)
   ):
+  
+  app_settings = select_app_settings(conn)
+  if ttl_minutes is None:
+    ttl_minutes = app_settings["default_ttl_minutes"]
+  if ttl_minutes > app_settings["max_ttl_minutes"]:
+    raise HTTPException(422, f"TTL can't exceed {app_settings["max_ttl_minutes"]} minutes")
   
   entry_id = str(uuid.uuid4())
   mime_type = None
@@ -190,21 +260,21 @@ async def post_entries(
     with open(stored_path, "wb") as f:
         while chunk := await file.read(1024 * 1024):
             size += len(chunk)
-            if size > MAX_FILE_SIZE_MB * 1024 * 1024:
+            if size > app_settings["max_file_size_mb"] * 1024 * 1024:
                 too_big = True
                 break
             f.write(chunk)
     if too_big:
         os.remove(stored_path)
-        raise HTTPException(413, f"File too large. Maximum Size: {MAX_FILE_SIZE_MB}MB")
+        raise HTTPException(413, f"File too large. Maximum Size: {app_settings["max_file_size_mb"]}MB")
       
   elif type == "text":
       # form uploads turn \n into \r\n to avoid extra invis chars
       text = (text or "").replace("\r\n", "\n")
       if not text.strip():
           raise HTTPException(400, "No text provided")
-      if len(text) > MAX_TEXT_LENGTH:
-          raise HTTPException(413, f"Text too long. Maximum: {MAX_TEXT_LENGTH} characters")
+      if len(text) > app_settings["max_text_length"]:
+          raise HTTPException(413, f"Text too long. Maximum: {app_settings["max_text_length"]} characters")
       text_content = text
       size = len(text)
       name = text[0:75]
@@ -274,4 +344,29 @@ def delete_entries(
   conn.commit()
   
 
+
+
+
+@app.put("/app-settings", status_code=204, dependencies=[Depends(require_admin)])
+def put_app_settings(
+  key: str = Form(...),
+  value: int = Form(...),
+  conn: sqlite3.Connection = Depends(get_db)
+):
+  if key not in APP_SETTINGS_LIMITS:
+    raise HTTPException(status_code=422, detail="Setting not found")
+  min_limit, max_limit = APP_SETTINGS_LIMITS[key]
+  if value < min_limit or max_limit < value:
+    raise HTTPException(status_code=422, detail="Value out of bounds")
+  
+  app_settings = select_app_settings(conn)
+  if key == "default_ttl_minutes" and value > app_settings["max_ttl_minutes"]:
+    raise HTTPException(status_code=422, detail="Default TTL can't exceed max TTL")
+  if key == "max_ttl_minutes" and value < app_settings["default_ttl_minutes"]:
+    raise HTTPException(status_code=422, detail="Max TTL can't be less than default TTL")
+
+  update_app_setting(key, value, conn)
+  
+  
+  
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True))

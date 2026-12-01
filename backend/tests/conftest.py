@@ -15,9 +15,10 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(db, "UPLOADS_DIR", tmp_path)
     monkeypatch.setattr(main, "UPLOADS_DIR", tmp_path)
+    monkeypatch.setattr(main.limiter, "enabled", False)
 
     # run the app's startup (create the table) and shutdown
-    with TestClient(main.app) as c:
-        token = c.post("/setup", data={"username": "admin", "password": "password"}).json()["token"]
-        c.headers["Authorization"] = f"Bearer {token}"
-        yield c
+    with TestClient(main.app) as client:
+        token = client.post("/setup", data={"username": "admin", "password": "password"}).json()["token"]
+        client.headers["Authorization"] = f"Bearer {token}"
+        yield client

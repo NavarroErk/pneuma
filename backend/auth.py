@@ -2,7 +2,7 @@ from fastapi import Header, Depends, HTTPException
 import secrets
 import hashlib
 from datetime import datetime
-from db import get_db, insert_session_to_db, select_session_by_token_hash
+from db import get_db, insert_session_to_db, select_session_by_token_hash, select_user_by_id
 
 SESSION_DAYS = 7
 
@@ -28,6 +28,15 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Session expired")
 
     return session["user_id"]
+
+def require_admin(
+    user_id = Depends(get_current_user),
+    conn = Depends(get_db)
+):
+    user = select_user_by_id(user_id, conn)
+    if user["role"] != "admin":
+        raise HTTPException(403, "Admin")
+    return user_id
 
 def create_session(user_id, conn):
     rand_token = secrets.token_urlsafe(32)

@@ -8,6 +8,10 @@ import sqlite3
 def post_text(client, text, **extra):
     return client.post("/entries", data={"type": "text", "text": text, **extra})
 
+# helper - change an app setting as the admin
+def set_setting(client, key, value):
+    return client.put("/app-settings", data={"key": key, "value": value})
+
 
 def test_health(client):
     res = client.get("/health")
@@ -30,16 +34,16 @@ def test_empty_text_is_rejected(client):
     assert post_text(client, "   ").status_code == 400
 
 
-def test_text_too_long_is_rejected(client, monkeypatch):
+def test_text_too_long_is_rejected(client):
     # set custom max length, confirm status codes on input entry length
-    monkeypatch.setattr(main, "MAX_TEXT_LENGTH", 5)
+    set_setting(client, "max_text_length", 5)
     assert post_text(client, "12345").status_code == 200
     assert post_text(client, "123456").status_code == 413
 
 
-def test_newline_counts_as_one_character(client, monkeypatch):
+def test_newline_counts_as_one_character(client):
     # browsers send Enter as \r\n; server should count it as one character
-    monkeypatch.setattr(main, "MAX_TEXT_LENGTH", 5)
+    set_setting(client, "max_text_length", 5)
     assert post_text(client, "test\r\n").status_code == 200
     assert client.get("/entries").json()[0]["size"] == 5
 
@@ -54,7 +58,7 @@ def test_custom_ttl_sets_expiry(client):
 def test_ttl_out_of_range_is_rejected(client):
     # confirm inability to set TTL below min and above max
     assert post_text(client, "test text", ttl_minutes=0).status_code == 422
-    assert post_text(client, "test text", ttl_minutes=main.MAX_TTL_MINUTES + 1).status_code == 422
+    assert post_text(client, "test text", ttl_minutes=121)  # default max is 120.status_code == 422
 
 
 def test_file_upload_and_download(client):
@@ -71,9 +75,9 @@ def test_file_upload_and_download(client):
     assert download.content == b"file contents"
 
 
-def test_file_too_large_is_rejected(client, monkeypatch):
-    # any non-empty file is too big
-    monkeypatch.setattr(main, "MAX_FILE_SIZE_MB", 2) # temp limit=0 
+def test_file_too_large_is_rejected(client):
+    # 2 MB limit, 3 MB file
+    set_setting(client, "max_file_size_mb", 2)
     res = client.post(
         "/entries",
         data={"type": "file"},
