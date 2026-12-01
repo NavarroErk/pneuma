@@ -9,6 +9,7 @@
   --accent: #ff8a1f;
   --accent-dim: rgba(255, 138, 61, 0.1);
   --danger: #ff5d5d;
+  --hover-fade: 0.2s; /* hover fade used everywhere */
   color-scheme: dark;
 }
 
@@ -74,7 +75,7 @@ body {
     border: 1px solid transparent;
     border-radius: 8px;
     cursor: pointer;
-    transition: 0.15s;
+    transition: var(--hover-fade);
 }
 .icon-btn:hover {
     color: var(--text);
@@ -132,9 +133,29 @@ body {
 }
 .modal-footer {
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
+    align-items: center;
     padding: 14px 18px;
     border-top: 1px solid var(--border);
+}
+.footer-actions {
+    display: flex;
+    gap: 8px;
+}
+.modal-close {
+    margin-left: auto; /* push the X to the right */
+}
+.password-form {
+    margin: 24px auto 0;
+}
+.logged-in {
+    margin: 0;
+    color: var(--muted);
+    font-size: 14px;
+}
+#me-username {
+    color: var(--accent);
+    font-weight: 600;
 }
 .modal-content p {
     display: flex;
@@ -152,6 +173,66 @@ body {
 .modal-content p span {
     color: var(--accent);
     font-weight: 600;
+}
+/* admins - faint outline on hover to show a value is editable */
+.admin [id^="cfg-"] {
+    cursor: pointer;
+    border-radius: 4px;
+    outline: 1px solid transparent;
+    outline-offset: 4px;
+    transition: var(--hover-fade);
+}
+.admin [id^="cfg-"]:hover {
+    outline-color: var(--border-hover);
+}
+/* signups row - admin only */
+.modal:not(.admin) #signups-row {
+    display: none;
+}
+#signups-row {
+    align-items: center;
+}
+/* on/off switch - a pill with a sliding knob (::after) */
+.toggle {
+    position: relative;
+    width: 40px;
+    height: 22px;
+    margin: 0;
+    appearance: none;
+    background: var(--danger);
+    border: 1px solid var(--danger);
+    border-radius: 11px;
+    cursor: pointer;
+    transition: var(--hover-fade);
+}
+.toggle::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #1a0f06;
+    transition: var(--hover-fade);
+}
+.toggle:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+}
+.toggle:checked::after {
+    transform: translateX(18px);
+}
+/* edit box shown when an admin clicks a value - orange text, underlined */
+.cfg-input {
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    text-align: right;
+    background: none;
+    border: none;
+    border-bottom: 1px solid var(--accent);
+    outline: none;
 }
 
 /* login / register screen: logo + form centered, sitting a bit above the middle */
@@ -229,16 +310,31 @@ body {
     text-decoration: underline;
 }
 
+/* 32px box like the gear button; the dot itself is drawn by ::after */
 .conn {
-    width: 7px;
-    height: 7px; 
-    border-radius: 50%; 
-    background: #3ecf8e; 
-    opacity: 0.8; 
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: var(--hover-fade);
 }
-.conn.offline { 
-    background: var(--danger); 
-    opacity: 1; 
+.conn:hover {
+    border-color: var(--border-hover);
+}
+.conn::after {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #3ecf8e;
+    opacity: 0.8;
+}
+.conn.offline::after {
+    background: var(--danger);
+    opacity: 1;
 }
 
 .app { 
@@ -262,7 +358,7 @@ body {
   border: 1.5px dashed var(--border);
   border-radius: 12px;
   cursor: pointer;
-  transition: 0.15s;
+  transition: var(--hover-fade);
 }
 .dropper:hover, .dropper.dragging { 
     border-color: var(--accent); 
@@ -274,6 +370,7 @@ body {
     cursor: default;
     border: 1.5px solid var(--border);
     min-height: min-content;
+    padding-bottom: 12px; /* same as the gap above the actions row */
 }
 
 .dropper-hint { 
@@ -315,16 +412,15 @@ body {
   border-radius: 8px;
   font: inherit;
   font-size: 15px;
+  transition: var(--hover-fade);
 }
 .quick-text {
     padding-top: 12px;
     padding-bottom: 12px;
     cursor: text;
 }
-.quick-text:hover { 
-    border-color: var(--border-hover); 
-}
-.quick-text:focus, .staged textarea:focus { 
+.quick-text:hover, .staged textarea:hover,
+.quick-text:focus, .staged textarea:focus {
     outline: none; 
     border-color: var(--accent); 
 }
@@ -341,7 +437,7 @@ body {
 .staged textarea { 
     flex: 1; 
     min-height: 140px; 
-    font: 14px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; 
+    font: 16px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; 
     resize: none; 
 }
 .ttl-input {
@@ -392,7 +488,10 @@ body {
     color: var(--muted); 
     font-size: 14px; 
 }
-.status.error { 
+.status:empty {
+    display: none; /* no empty gap above the actions row */
+}
+.status.error {
     color: var(--danger); 
 }
 
@@ -422,7 +521,7 @@ body {
   font-size: 14px;
   white-space: nowrap;
   cursor: pointer;
-  transition: 0.15s;
+  transition: var(--hover-fade);
 }
 .btn:hover { 
     border-color: var(--border-hover); 
@@ -441,14 +540,18 @@ body {
     color: #1a0f06; 
     font-weight: 600; 
 }
-.btn-ghost, [data-action="delete"] { 
-    background: none; 
-    border-color: transparent; 
-    color: var(--muted); 
+/* list buttons (copy, delete, delete all) - darker than the card/page behind them */
+.entry .btn, .list-header .btn, #cancel-btn {
+    background: #050505;
 }
-.btn-ghost:hover, [data-action="delete"]:hover { 
-    color: var(--danger); 
-    border-color: transparent; 
+[data-action="copy"]:hover {
+    border-color: #555a63;
+}
+.btn-ghost, [data-action="delete"], #logout-btn {
+    color: var(--danger);
+}
+.btn-ghost:hover, [data-action="delete"]:hover, #logout-btn:hover {
+    border-color: var(--danger);
 }
 .btn.confirm { 
     background: var(--danger); 
@@ -462,13 +565,12 @@ body {
     max-height: 70%; 
     display: flex; 
     flex-direction: column; 
-    /* overflow-y: scroll; */
 }
 .list-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 2px 8px;
+  padding: 0 2px 14px; /* matches the 14px gap above it */
   color: var(--muted);
   font-size: 13px;
   letter-spacing: 0.08em;
@@ -500,6 +602,7 @@ body {
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
+  transition: var(--hover-fade);
 }
 .staged-file { 
     background: var(--surface-2); 
@@ -509,7 +612,7 @@ body {
     min-height: 80px;
 }
 .entry:hover { 
-    border-color: var(--border-hover); 
+    border-color: var(--accent); 
 }
 
 .entry-icon { 
@@ -557,14 +660,24 @@ body {
   border: 1px solid var(--border);
   border-radius: 8px;
   font-size: 14px;
-  opacity: 0;
+  cursor: pointer;
   pointer-events: none;
-  transform: translate(-50%, 12px);
-  transition: 0.2s;
+  touch-action: none;
+  user-select: none;
+  transform: translate(-50%, calc(100% + 40px));
+  transition: transform 0.3s ease;
 }
-.toast.show { 
-    opacity: 1; 
-    transform: translate(-50%, 0); 
+.toast.show {
+    pointer-events: auto; /* clickable only while visible */
+    transform: translate(-50%, 0);
+}
+.toast.ok {
+    color: #3ecf8e;
+    border-color: #3ecf8e;
+}
+.toast.error {
+    color: var(--danger);
+    border-color: var(--danger);
 }
 
 @media (max-width: 600px) {

@@ -40,16 +40,61 @@
                 </button>
             </div>
             <div class="modal-content">
-                <p>Maximum File Size: <span id="cfg-max-file">– MB</span></p>
-                <p>Maximum Text Length: <span id="cfg-max-text">– Characters</span></p>
-                <p>Default Time to Live: <span id="cfg-default-ttl">– Minutes</span></p>
-                <p>Maximum Time to Live: <span id="cfg-max-ttl">– Minutes</span></p>
+                <!-- admins click a value to edit it in the hidden input; data-key is the app setting name -->
+                <!-- admin only (hidden by CSS for everyone else) -->
+                <p id="signups-row">Enable Registration: <input type="checkbox" id="signups-toggle" class="toggle" role="switch"></p>
+                <p>Max File Size:<span id="cfg-max-file">– MB</span>
+                    <span hidden><input class="cfg-input" data-key="max_file_size_mb" inputmode="numeric"> MB</span></p>
+                <p>Max Text Length: <span id="cfg-max-text">– Chars</span>
+                    <span hidden><input class="cfg-input" data-key="max_text_length" inputmode="numeric"> Chars</span></p>
+                <p>Max Time to Live: <span id="cfg-max-ttl">– Minutes</span>
+                    <span hidden><input class="cfg-input" data-key="max_ttl_minutes" inputmode="numeric"> Minutes</span></p>
+                <p>Default Time to Live: <span id="cfg-default-ttl">– Minutes</span>
+                    <span hidden><input class="cfg-input" data-key="default_ttl_minutes" inputmode="numeric"> Minutes</span></p>
             </div>
 
             <div class="modal-footer">
-                <button type="button" id="logout-btn" class="btn">Log out</button>
+                <p class="logged-in">Logged in as <span id="me-username"></span> <span id="me-admin" hidden>(admin)</span></p>
+                <div class="footer-actions">
+                    <button type="button" id="password-btn" class="btn">Change password</button>
+                    <button type="button" id="logout-btn" class="btn">Log out</button>
+                </div>
             </div>
 
+        </div>
+    </dialog>
+
+    <!-- opens on top of settings, same size so it covers it -->
+    <dialog id="password-modal" class="modal" aria-labelledby="password-title">
+        <div class="modal-body">
+            <div class="modal-header">
+                <h2 id="password-title" class="modal-title">Change Password</h2>
+                <span class="conn" title="Connected"></span>
+                <button type="button" id="password-close" class="icon-btn modal-close" aria-label="Close" title="Close">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+                        stroke-linejoin="round" aria-hidden="true">
+                        <path d="M18 6 6 18" />
+                        <path d="m6 6 12 12" />
+                    </svg>
+                </button>
+            </div>
+            <div class="modal-content">
+                <form id="password-form" class="auth-form password-form">
+                    <label>
+                        Current password
+                        <input id="pw-current" type="password" autocomplete="current-password" maxlength="128" required>
+                    </label>
+                    <label>
+                        New password
+                        <input id="pw-new" type="password" autocomplete="new-password" minlength="4" maxlength="128" required>
+                    </label>
+                    <label>
+                        Confirm new password
+                        <input id="pw-confirm" type="password" autocomplete="new-password" minlength="4" maxlength="128" required>
+                    </label>
+                    <button type="submit" class="btn btn-accent auth-submit">Change password</button>
+                </form>
+            </div>
         </div>
     </dialog>
 
@@ -60,12 +105,13 @@
         <form id="auth-form" class="auth-form">
             <label>
                 Username
-                <input id="auth-username" autocomplete="username" required>
+                <input id="auth-username" autocomplete="username" minlength="1" maxlength="16" required>
             </label>
 
             <label>
                 Password
-                <input id="auth-password" type="password" autocomplete="current-password" required>
+                <input id="auth-password" type="password" autocomplete="current-password" minlength="4" maxlength="128"
+                    required>
             </label>
 
             <!-- register only -->

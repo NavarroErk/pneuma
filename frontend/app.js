@@ -31,6 +31,9 @@ let maxTextLength = 0; // set from /config
 let maxFileBytes = 0; // set from /config
 let maxTtl = 0; // minutes, set from /config
 let needsSetup = false;
+let username;
+let signupsEnabled = true; // set from /config
+let role;
 
 // current/max - under the textarea; red when over
 function updateCounter() {
@@ -45,6 +48,11 @@ function updateCounter() {
   );
 }
 $("staged-text").addEventListener("input", updateCounter);
+// Ctrl+Enter (Cmd+Enter on Mac) submits the text, Escape cancels
+$("staged-text").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) upload();
+  if (e.key === "Escape") clearStaged();
+});
 
 // staging - show preview for a file or text
 function stage(item) {
@@ -131,6 +139,32 @@ settings.addEventListener("click", (e) => {
   if (e.target === settings) settings.close();
 });
 
+// change password popup (opens on top of settings)
+const passwordModal = $("password-modal");
+$("password-btn").addEventListener("click", () => passwordModal.showModal());
+$("password-close").addEventListener("click", () => passwordModal.close());
+passwordModal.addEventListener("click", (e) => {
+  if (e.target === passwordModal) passwordModal.close();
+});
+passwordModal.addEventListener("close", () => $("password-form").reset());
+
+$("password-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if ($("pw-new").value !== $("pw-confirm").value) {
+    return showToast("New passwords don't match", "error");
+  }
+  const form = new FormData();
+  form.append("current_password", $("pw-current").value);
+  form.append("new_password", $("pw-new").value);
+  try {
+    await request("PUT", `${API_BASE}/me/password`, form);
+    passwordModal.close();
+    showToast("Password changed", "ok");
+  } catch (msg) {
+    showToast(msg, "error");
+  }
+});
+
 // end session on the server, then remove the token in browser
 $("logout-btn").addEventListener("click", async () => {
   try {
@@ -141,7 +175,7 @@ $("logout-btn").addEventListener("click", async () => {
   localStorage.removeItem("token");
   settings.close();
   showAuth("login");
-  showToast("Logged out");
+  showToast("Logged out", "ok");
 });
 
 $("submit-btn").addEventListener("click", upload);
@@ -178,7 +212,7 @@ async function upload() {
       setStatus(pct < 100 ? `Uploading… ${pct}%` : "Processing…");
     });
     clearStaged();
-    showToast("Synced");
+    showToast("Synced", "ok");
     loadConfig();
     refresh();
   } catch (msg) {
@@ -243,6 +277,15 @@ function errorMessage(xhr) {
   return `Something went wrong (${xhr.status}).`;
 }
 
+// tap a connection dot to see its status
+document
+  .querySelectorAll(".conn")
+  .forEach((dot) =>
+    dot.addEventListener("click", () =>
+      showToast(dot.title, dot.classList.contains("offline") ? "error" : "ok"),
+    ),
+  );
+
 // get entries, update the connection dot, rebuild the list if it changed
 async function refresh() {
   try {
@@ -284,7 +327,7 @@ function entryHtml(entry) {
       <div class="entry-icon">${isFile ? ICONS.file : ICONS.text}</div>
       <div class="entry-info">
         <div class="entry-name">${esc(isFile ? entry.name : entry.name)}</div>
-        <div class="entry-meta">${isFile ? formatBytes(entry.size) : `${esc(entry.size)} chars`} · <span class="ttl" data-expires="${esc(entry.expires_at)}"></span></div>
+        <div class="entry-meta">${isFile ? formatBytes(entry.size) : `${esc(entry.size)} Characters`} · <span class="ttl" data-expires="${esc(entry.expires_at)}"></span></div>
       </div>
       <div class="entry-actions">${isFile ? btn("download", "Download") : btn("copy", "Copy")}${btn("delete", "Delete")}</div>
     </li>`;
@@ -319,7 +362,7 @@ async function downloadEntry(entry) {
     a.click();
     URL.revokeObjectURL(a.href); // free the temporary URL
   } catch {
-    showToast("Couldn't download");
+    showToast("Couldn't download", "error");
   }
 }
 
@@ -330,9 +373,11 @@ async function copyEntry(entry) {
       entry.size === entry.name.length
         ? entry.name
         : await request("GET", entryUrl(entry.id), null, null, "json");
-    showToast((await copyText(text)) ? "Copied" : "Couldn't copy");
+    (await copyText(text))
+      ? showToast("Copied", "ok")
+      : showToast("Couldn't copy", "error");
   } catch {
-    showToast("Couldn't copy");
+    showToast("Couldn't copy", "error");
   }
 }
 
@@ -355,17 +400,17 @@ async function copyText(text) {
 
 async function deleteEntry(entry, row, btn) {
   if (!confirmed(btn)) return;
-  await request("DELETE", entryUrl(entry.id)).catch(() =>
-    showToast("Couldn't delete"),
-  );
+  await request("DELETE", entryUrl(entry.id))
+    .then(() => showToast("Deleted", "ok"))
+    .catch(() => showToast("Couldn't delete", "error"));
   refresh();
 }
 
 $("delete-all-btn").addEventListener("click", async (e) => {
   if (!confirmed(e.currentTarget, "Confirm delete all")) return;
-  await request("DELETE", `${API_BASE}/entries`).catch(() =>
-    showToast("Couldn't delete"),
-  );
+  await request("DELETE", `${API_BASE}/entries`)
+    .then(() => showToast("Deleted all", "ok"))
+    .catch(() => showToast("Couldn't delete", "error"));
   refresh();
 });
 
@@ -416,12 +461,20 @@ function formatRemainingTime(s) {
 }
 
 // exact duration for config labels, 90 = "1h 30m"
-function formatDuration(minutes) {
-  const d = Math.floor(minutes / 1440);
-  const h = Math.floor((minutes % 1440) / 60);
-  const m = minutes % 60;
+// 90 -> "1h 30m", or "1 Hour 30 Minutes" when long is true (settings modal)
+function formatDuration(minutes, long = false) {
+  const parts = [
+    [Math.floor(minutes / 1440), "d", "Day"],
+    [Math.floor((minutes % 1440) / 60), "h", "Hour"],
+    [minutes % 60, "m", "Minute"],
+  ];
   return (
-    [d && `${d}d`, h && `${h}h`, m && `${m}m`].filter(Boolean).join(" ") || "0m"
+    parts
+      .filter(([n]) => n)
+      .map(([n, short, word]) =>
+        long ? `${n} ${word}${n === 1 ? "" : "s"}` : `${n}${short}`,
+      )
+      .join(" ") || "0m"
   );
 }
 
@@ -446,19 +499,71 @@ function setProgress(bar, pct) {
 }
 
 let toastTimer;
-function showToast(msg) {
-  $("toast").textContent = msg;
-  $("toast").classList.add("show");
+// kind - "ok" (green) or "error" (red)
+function showToast(msg, kind) {
+  const toast = $("toast");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $("toast").classList.remove("show"), 1800);
+  // one already up - slide it away first, then bring the new one in
+  if (toast.classList.contains("show")) {
+    toast.classList.remove("show");
+    toastTimer = setTimeout(() => showToast(msg, kind), 300);
+    return;
+  }
+  // an open modal sits above everything, so the toast has to live inside the top one
+  const parent =
+    [...document.querySelectorAll("dialog[open]")].pop() ?? document.body;
+  if (toast.parentElement !== parent) {
+    parent.append(toast);
+    toast.offsetWidth; // let the browser place it off-screen first so it can slide in
+  }
+  toast.textContent = msg;
+  toast.className = `toast ${kind}`;
+  toast.classList.add("show");
+  toastTimer = setTimeout(() => toast.classList.remove("show"), 1800);
 }
+
+// tap or swipe (down or sideways) to dismiss - toast follows finger/mouse; then slides away on release
+let toastStart = null; // where the drag began
+let dx = 0; // how far it has been dragged sideways
+$("toast").addEventListener("pointerdown", (e) => {
+  toastStart = { x: e.clientX, y: e.clientY };
+  dx = 0;
+  $("toast").setPointerCapture(e.pointerId);
+  $("toast").style.transition = "none";
+});
+$("toast").addEventListener("pointermove", (e) => {
+  if (!toastStart) return;
+  dx = e.clientX - toastStart.x;
+  const dy = Math.max(0, e.clientY - toastStart.y); // only downward
+  $("toast").style.transform = `translate(calc(-50% + ${dx}px), ${dy}px)`;
+});
+$("toast").addEventListener("pointerup", () => {
+  const toast = $("toast");
+  toastStart = null;
+  toast.style.transition = ""; // back to the CSS slide
+  if (Math.abs(dx) < 40) {
+    // tap or downward swipe - slide down out of view
+    toast.style.transform = "";
+    toast.classList.remove("show");
+    return;
+  }
+  // sideways swipe - keep going off that side of the screen, then reset out of sight
+  toast.style.transform = `translate(${dx > 0 ? "100vw" : "-100vw"}, 0)`;
+  setTimeout(() => {
+    toast.style.transition = "none";
+    toast.style.transform = "";
+    toast.classList.remove("show");
+    toast.offsetWidth; // apply the reset before turning the slide back on
+    toast.style.transition = "";
+  }, 300);
+});
 
 async function getConfig() {
   try {
     const res = await request("GET", `${API_BASE}/config`, null, null, "json");
     return res;
   } catch {
-    showToast("Couldn't get config");
+    showToast("Couldn't get config", "error");
     return null;
   }
 }
@@ -470,6 +575,8 @@ async function loadConfig() {
   maxTextLength = res["max_text_length"];
   maxFileBytes = res["max_file_size_mb"] * 1024 * 1024;
   maxTtl = res["max_ttl_minutes"];
+  signupsEnabled = res["signups_enabled"] === 1;
+  $("signups-toggle").checked = signupsEnabled;
   $("ttl-h").max = Math.floor(maxTtl / 60);
   $("ttl-h").value = Math.floor(res["default_ttl_minutes"] / 60);
   $("ttl-m").value = res["default_ttl_minutes"] % 60;
@@ -477,10 +584,75 @@ async function loadConfig() {
     res["max_file_size_mb"] * 1024 * 1024,
   );
   $("cfg-max-text").textContent =
-    res["max_text_length"].toLocaleString() + " Characters";
-  $("cfg-default-ttl").textContent = formatDuration(res["default_ttl_minutes"]);
-  $("cfg-max-ttl").textContent = formatDuration(res["max_ttl_minutes"]);
+    res["max_text_length"].toLocaleString() + " Chars";
+  $("cfg-default-ttl").textContent = formatDuration(
+    res["default_ttl_minutes"],
+    true,
+  );
+  $("cfg-max-ttl").textContent = formatDuration(res["max_ttl_minutes"], true);
+  // fill each edit input with the raw number for the setting in its data-key
+  document.querySelectorAll(".cfg-input").forEach((input) => {
+    input.value = res[input.dataset.key];
+  });
   return res;
+}
+
+// admin - click a value to edit it; Enter or clicking away saves it
+document.querySelectorAll(".cfg-input").forEach((input) => {
+  const edit = input.parentElement; // input + unit
+  const label = edit.previousElementSibling; // the formatted value
+  // size the box to the number of digits
+  const fit = () => (input.style.width = `${input.value.length + 0.5}ch`);
+  label.addEventListener("click", () => {
+    if (role !== "admin") return;
+    label.hidden = true;
+    edit.hidden = false;
+    fit();
+    input.focus();
+  });
+  input.addEventListener("input", fit);
+  input.addEventListener("keydown", (e) => e.key === "Enter" && input.blur());
+  input.addEventListener("blur", () => {
+    edit.hidden = true;
+    label.hidden = false;
+  });
+  input.addEventListener("change", () =>
+    saveSetting(input.dataset.key, input.value),
+  );
+});
+
+// signups toggle sends 1 (on) or 0 (off)
+$("signups-toggle").addEventListener("change", (e) =>
+  saveSetting("signups_enabled", e.target.checked ? 1 : 0),
+);
+
+// send one setting to the server, then reload so the screen shows the real values (reverts on error)
+async function saveSetting(key, value) {
+  const form = new FormData();
+  form.append("key", key);
+  form.append("value", value);
+  try {
+    await request("PUT", `${API_BASE}/app-settings`, form);
+    showToast("Saved", "ok");
+  } catch (msg) {
+    showToast(msg, "error");
+  }
+  loadConfig();
+}
+
+// get the logged-in user's role
+async function loadMe() {
+  try {
+    const me = await request("GET", `${API_BASE}/me`, null, null, "json");
+    username = me.username;
+    role = me.role;
+  } catch {
+    username = null;
+    role = null;
+  }
+  settings.classList.toggle("admin", role === "admin"); // CSS shows editable values
+  $("me-username").textContent = username ?? "";
+  $("me-admin").hidden = role !== "admin";
 }
 
 // login/register screen
@@ -488,17 +660,25 @@ let authMode = "login"; // "login" or "register"
 
 // show auth screen in the given mode (above) and hide the app
 function showAuth(mode) {
-  settings.close(); // close settings (if open) when redirected to auth
+  passwordModal.close();
+  settings.close(); // close popups (if open) when redirected to auth
   authMode = mode;
   const isRegister = mode === "register";
 
   $("auth-submit").textContent = isRegister ? "Register" : "Log in";
-  $("auth-switch-text").textContent = isRegister
-    ? "Have an account?"
-    : "Need an account?";
+  // when registration is off, the login screen says so instead of offering "Register"
+  const closed = !isRegister && !signupsEnabled;
+  $("auth-switch-text").textContent = closed
+    ? "Registration is disabled"
+    : isRegister
+      ? "Have an account?"
+      : "Need an account?";
   $("auth-switch").textContent = isRegister ? "Log in" : "Register";
+  $("auth-switch").hidden = closed;
   $("auth-confirm-row").hidden = !isRegister;
   $("auth-confirm").required = isRegister;
+
+  clearStaged(); // don't carry one user's unsent text/file over to the next
 
   // unhide auth form section, hide topbar and app when in auth mode
   $("auth").hidden = false;
@@ -526,7 +706,7 @@ $("auth-form").addEventListener("submit", async (e) => {
     authMode === "register" &&
     $("auth-password").value !== $("auth-confirm").value
   ) {
-    return showToast("Passwords don't match");
+    return showToast("Passwords don't match", "error");
   }
 
   const form = new FormData();
@@ -543,8 +723,9 @@ $("auth-form").addEventListener("submit", async (e) => {
     needsSetup = false;
     hideAuth();
     refresh();
+    loadMe();
   } catch (msg) {
-    showToast(msg);
+    showToast(msg, "error");
   }
 });
 
@@ -561,6 +742,7 @@ async function init() {
   await refresh();
   if ($("auth").hidden) {
     hideAuth();
+    await loadMe();
   }
 }
 
