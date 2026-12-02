@@ -1,8 +1,8 @@
 [project]
 name = "pneuma"
-version = "0.1.0"
-description = "Add your description here"
-readme = "README.md"
+version = "1.0.0"
+description = "Self-hosted drop zone for moving files and text between your devices."
+readme = "../README.md"
 authors = [
     { name = "NavarroErk", email = "navarroerk@gmail.com" }
 ]
