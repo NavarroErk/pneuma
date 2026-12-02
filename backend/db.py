@@ -1,8 +1,11 @@
 import sqlite3
 import asyncio
+import logging
 from datetime import datetime
 from contextlib import closing
 from config import DB_PATH, UPLOADS_DIR
+
+logger = logging.getLogger("uvicorn")
 
 def init_db():
     try:
@@ -58,8 +61,8 @@ def init_db():
                 """)
             conn.commit()
             
-    except sqlite3.OperationalError as e:
-        print("Failed to open database:", e)
+    except sqlite3.OperationalError:
+        logger.exception("Failed to open database")
         raise
 
 def get_db():
@@ -70,8 +73,8 @@ def get_db():
             conn.row_factory = sqlite3.Row
             yield conn
             
-    except sqlite3.OperationalError as e:
-        print("Database error:", e)
+    except sqlite3.OperationalError:
+        logger.exception("Database error")
         raise
 
 
@@ -95,8 +98,8 @@ async def cleanup_loop():
     while True:
         try:
             cleanup_expired()
-        except Exception as e:
-            print("Cleanup failed:", e)
+        except Exception:
+            logger.exception("Cleanup failed")
         await asyncio.sleep(30)
     
 def cleanup_expired():
@@ -113,9 +116,13 @@ def cleanup_expired():
             (UPLOADS_DIR / f["id"]).unlink(missing_ok=True)
 
         # delete all expired rows
-        conn.execute("DELETE FROM entries WHERE expires_at <= ?", [now])
+        deleted = conn.execute("DELETE FROM entries WHERE expires_at <= ?", [now])
         conn.execute("DELETE FROM sessions WHERE expires_at <= ?", [now])
         conn.commit()
+
+        if deleted.rowcount:
+            logger.info(f"Cleanup: {deleted.rowcount} expired entries deleted")
+
 
 def db_has_users(
     conn: sqlite3.Connection

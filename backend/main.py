@@ -7,7 +7,10 @@ from slowapi.errors import RateLimitExceeded
 from contextlib import asynccontextmanager
 from typing import Literal
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
+import logging
 import os
+import time
 import uuid
 import mimetypes
 import asyncio
@@ -15,7 +18,7 @@ import sqlite3
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 
-from config import init_directories, APP_SETTINGS_LIMITS, UPLOADS_DIR, FRONTEND_DIR
+from config import init_directories, APP_SETTINGS_LIMITS, UPLOADS_DIR, LOGS_DIR, FRONTEND_DIR
 from db import setup_admin, update_password_hash, insert_user, db_has_users, init_db, get_db, cleanup_loop, select_app_settings, update_app_setting, select_user_by_id, select_user_by_username, delete_session_by_token_hash
 from auth import get_current_user, require_admin, create_session, hash_token
 
@@ -23,7 +26,6 @@ from auth import get_current_user, require_admin, create_session, hash_token
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
-    init_directories()
     init_db()
 
     task = asyncio.create_task(cleanup_loop())
@@ -33,11 +35,32 @@ async def lifespan(app:FastAPI):
     task.cancel()
 
 app = FastAPI(lifespan=lifespan)
+init_directories()
 
+# implement uvicorn logger
+logger = logging.getLogger("uvicorn")
+handler = RotatingFileHandler(LOGS_DIR / "app.log", maxBytes=10_000_000, backupCount=3)
+
+# filter out the successful GET /entries polling from the logs
+class SkipPolling(logging.Filter):
+  def filter(self, record):
+    msg = record.getMessage()
+    return not ('"GET /entries HTTP' in msg and msg.endswith(" 200"))
+
+logging.getLogger("uvicorn.access").addFilter(SkipPolling())
+
+formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+formatter.converter = time.localtime
+handler.setFormatter(formatter)
+for name in ["uvicorn", "uvicorn.access"]:
+    logging.getLogger(name).addHandler(handler)
+    
+    
 limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 @app.exception_handler(RateLimitExceeded)
 def rate_limited(request: Request, exc: RateLimitExceeded):
+  logger.warning(f"Rate limit hit: {get_remote_address(request)} on {request.url.path}")
   return JSONResponse({"detail": "Too many attempts, try again later"}, status_code=429)
 
 hasher = PasswordHasher()
@@ -92,11 +115,13 @@ def put_me_password(
     hasher.verify(row["password_hash"], current_password)
     
   except VerifyMismatchError:
+    logger.warning(f"Password change failed, current password incorrect for {row['username']}")
     raise HTTPException(403, "Current password is incorrect")
   
   new_password_hash = hasher.hash(new_password)
   
   update_password_hash(user_id, new_password_hash, conn)
+  logger.info(f"Password changed for {row['username']}")
   
   
 @app.post("/setup")
@@ -116,8 +141,10 @@ def post_setup(
 
   # attempt to create admin user, else raise 409
   if not setup_admin(user_id, username, password_hash, role, conn):
+    logger.warning(f"Setup attempted after setup was already completed: {get_remote_address(request)}")
     raise HTTPException(409, "Setup is already complete")
   
+  logger.info(f"Admin user created: {username}")
   # return json for browser to read
   return {"token" : create_session(user_id, conn)}
 
@@ -131,6 +158,7 @@ def post_register(
 ):
   app_settings = select_app_settings(conn)
   if app_settings["signups_enabled"] == 0: # signups disabled
+    logger.warning(f"Registration attempt while disabled: {get_remote_address(request)}")
     raise HTTPException(status_code=403, detail="Signups are disabled")
   username = username.strip()
   if not username:
@@ -142,8 +170,10 @@ def post_register(
   try:
     insert_user(user_id, username, password_hash, role, conn)
   except sqlite3.IntegrityError:
+    logger.warning(f"Registration failed, username taken: {username}")
     raise HTTPException(status_code=409, detail="Username is taken")
   # return json for browser to read
+  logger.info(f"User registered: {username}")
   return {"token" : create_session(user_id, conn)}
 
 
@@ -158,20 +188,24 @@ def post_login(
   username = username.strip()
   row = select_user_by_username(username, conn)
   if row is None:
+    logger.warning(f"Login failed, unknown user {username}: {get_remote_address(request)}")
     raise HTTPException(401, "Invalid username or password")
   
   try:
     hasher.verify(row["password_hash"], password)
     
   except VerifyMismatchError:
+    logger.warning(f"Login failed, wrong password for {username}: {get_remote_address(request)}")
     raise HTTPException(401, "Invalid username or password")
   
+  logger.info(f"User logged in: {username}")
   return {"token": create_session(row["id"], conn)}
 
 
-@app.post("/logout", status_code=204, dependencies=[Depends(get_current_user)])
+@app.post("/logout", status_code=204)
 def post_logout(
   authorization: str | None = Header(None),
+  user_id: str = Depends(get_current_user),
   conn: sqlite3.Connection = Depends(get_db)
   ):
     # get_current_user already returns 401 if missing, authorization is confirmed to be not None
@@ -179,7 +213,7 @@ def post_logout(
     raw_token = authorization[7:]
     token_hash = hash_token(raw_token)
     delete_session_by_token_hash(token_hash, conn)
-
+    logger.info(f"User logged out: {select_user_by_id(user_id, conn)['username']}")
 
 @app.get("/entries")
 def get_entries(
@@ -215,10 +249,12 @@ def get_entry_by_id(
       return FileResponse(file_path, filename=row["name"], media_type=row["mime_type"],
                           headers={"X-Content-Type-Options": "nosniff"})
     else:
+      logger.warning(f"File missing on disk for entry {entry_id}")
       raise HTTPException(status_code=404, detail="Entry not found. Was it removed?")
   elif row["type"] == "text":
     return row["text_content"]
   
+  logger.error(f"Invalid entry type for entry {entry_id}: {row['type']}")
   raise HTTPException(status_code=500, detail="Invalid entry type")
     
 
@@ -303,10 +339,14 @@ async def post_entries(
     conn.commit()
   
   except Exception:
+    logger.exception(f"Failed to save entry: {entry_id}")
     if stored_path:
       os.remove(stored_path)
     raise
 
+  username = select_user_by_id(user_id, conn)["username"]
+  
+  logger.info(f"Entry uploaded: {type}, {size} bytes by {username}")
   return {"id": entry_id}
 
 @app.delete("/entries/{entry_id}", status_code=204)
@@ -329,6 +369,9 @@ def delete_entry_by_id(
   conn.execute("DELETE FROM entries WHERE id = ?", [entry_id])
   conn.commit()
   
+  username = select_user_by_id(user_id, conn)["username"]
+  logger.info(f"Entry deleted: {entry_id} ({row['type']}) by {username}")
+  
 @app.delete("/entries", status_code=204)
 def delete_entries(
   user_id: str = Depends(get_current_user), 
@@ -340,32 +383,44 @@ def delete_entries(
   for f in files:
     (UPLOADS_DIR / f["id"]).unlink(missing_ok=True)
 
-  conn.execute("DELETE FROM entries WHERE user_id = ?", [user_id])
+  deleted = conn.execute("DELETE FROM entries WHERE user_id = ?", [user_id])
   conn.commit()
+  
+  username = select_user_by_id(user_id, conn)["username"]
+  logger.info(f"All entries deleted ({deleted.rowcount}) by {username}")
   
 
 
 
 
-@app.put("/app-settings", status_code=204, dependencies=[Depends(require_admin)])
+@app.put("/app-settings", status_code=204)
 def put_app_settings(
   key: str = Form(...),
   value: int = Form(...),
+  user_id: str = Depends(require_admin),
   conn: sqlite3.Connection = Depends(get_db)
 ):
+  username = select_user_by_id(user_id, conn)["username"]
+  
   if key not in APP_SETTINGS_LIMITS:
+    logger.warning(f"Unknown setting '{key}' change attempted by {username}")
     raise HTTPException(status_code=422, detail="Setting not found")
   min_limit, max_limit = APP_SETTINGS_LIMITS[key]
   if value < min_limit or max_limit < value:
+    logger.warning(f"Setting '{key}' out of bounds value {value} attempted by {username}")
     raise HTTPException(status_code=422, detail="Value out of bounds")
   
   app_settings = select_app_settings(conn)
   if key == "default_ttl_minutes" and value > app_settings["max_ttl_minutes"]:
+    logger.warning(f"Setting '{key}' not allowed value {value} attempted by {username}")
     raise HTTPException(status_code=422, detail="Default TTL can't exceed max TTL")
   if key == "max_ttl_minutes" and value < app_settings["default_ttl_minutes"]:
+    logger.warning(f"Setting '{key}' not allowed value {value} attempted by {username}")
     raise HTTPException(status_code=422, detail="Max TTL can't be less than default TTL")
 
   update_app_setting(key, value, conn)
+  logger.info(f"Setting '{key}' changed to {value} by {username}")
+
   
   
   
