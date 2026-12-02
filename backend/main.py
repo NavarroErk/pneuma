@@ -20,7 +20,7 @@ from argon2.exceptions import VerifyMismatchError
 
 from config import init_directories, APP_SETTINGS_LIMITS, UPLOADS_DIR, LOGS_DIR, FRONTEND_DIR
 from db import setup_admin, update_password_hash, insert_user, db_has_users, init_db, get_db, cleanup_loop, select_app_settings, update_app_setting, select_user_by_id, select_user_by_username, delete_session_by_token_hash
-from auth import get_current_user, require_admin, create_session, hash_token
+from auth import get_current_user, require_admin, create_session, hash_token, get_username, get_user_role
 
 
 
@@ -59,7 +59,11 @@ for name in ["uvicorn", "uvicorn.access"]:
 limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 @app.exception_handler(RateLimitExceeded)
-def rate_limited(request: Request, exc: RateLimitExceeded):
+def rate_limited(
+  request: Request, 
+  exc: RateLimitExceeded
+) -> JSONResponse:
+  """Log the rate limit hit and return a 429 with a 'detail' message for the frontend."""
   logger.warning(f"Rate limit hit: {get_remote_address(request)} on {request.url.path}")
   return JSONResponse({"detail": "Too many attempts, try again later"}, status_code=429)
 
@@ -67,34 +71,26 @@ hasher = PasswordHasher()
 
 
 @app.get("/health")
-def get_health():
+def get_health() -> dict[str, str]:
   return {"status": "ok"}
 
 @app.get("/config")
 def get_config(
   conn: sqlite3.Connection = Depends(get_db)
-  ):
+) -> dict[str, bool | int]:
+  """Public config for the frontend: whether setup is needed, plus all app settings."""
   app_settings = {"needs_setup": not db_has_users(conn)}
   app_settings = app_settings | select_app_settings(conn)
   return app_settings
-
-  # return types{
-  #   "needs_setup": bool,
-  #   "signups_enabled": int, 
-  #   "max_file_size_mb": int,
-  #   "max_text_length": int,
-  #   "default_ttl_minutes": int,
-  #   "max_ttl_minutes": int,  
-  # }
 
 @app.get("/me")
 def get_me(
   user_id: str = Depends(get_current_user),
   conn: sqlite3.Connection = Depends(get_db)
-):
-  row = select_user_by_id(user_id, conn)
-  username = row["username"]
-  role = row["role"]
+) -> dict[str, str]:
+  """Return the logged-in user's username and role."""
+  username = get_username(user_id, conn)
+  role = get_user_role(user_id, conn)
   
   return {
     "username": username,
@@ -109,19 +105,22 @@ def put_me_password(
   current_password: str = Form(..., max_length=128),
   new_password: str = Form(..., min_length=4, max_length=128),
   conn: sqlite3.Connection = Depends(get_db)
-):
-  row = select_user_by_id(user_id, conn)
+) -> None:
+  """Change the logged-in user's password. Raises 403 if the current password is wrong."""
+  user_row = select_user_by_id(user_id, conn)
+  if user_row is None:
+    raise HTTPException(status_code=404, detail="User not found")
   try:
-    hasher.verify(row["password_hash"], current_password)
+    hasher.verify(user_row["password_hash"], current_password)
     
   except VerifyMismatchError:
-    logger.warning(f"Password change failed, current password incorrect for {row['username']}")
+    logger.warning(f"Password change failed, current password incorrect for {user_row['username']}")
     raise HTTPException(403, "Current password is incorrect")
   
   new_password_hash = hasher.hash(new_password)
   
   update_password_hash(user_id, new_password_hash, conn)
-  logger.info(f"Password changed for {row['username']}")
+  logger.info(f"Password changed for {user_row['username']}")
   
   
 @app.post("/setup")
@@ -131,7 +130,8 @@ def post_setup(
   username: str = Form(..., min_length=1, max_length=16),
   password: str = Form(..., min_length=4, max_length=128),
   conn: sqlite3.Connection = Depends(get_db)
-):
+) -> dict[str, str]:
+  """Create the first admin account and log them in. Raises 409 if setup is already done."""
   username = username.strip()
   if not username:
     raise HTTPException(422, "Username can't be blank")
@@ -155,7 +155,8 @@ def post_register(
   username: str = Form(..., min_length=1, max_length=16),
   password: str = Form(..., min_length=4, max_length=128),
   conn: sqlite3.Connection = Depends(get_db)
-):
+) -> dict[str, str]:
+  """Create a regular user and log them in. Raises 403 if registration is disabled, 409 if the username is taken."""
   app_settings = select_app_settings(conn)
   if app_settings["signups_enabled"] == 0: # signups disabled
     logger.warning(f"Registration attempt while disabled: {get_remote_address(request)}")
@@ -184,7 +185,8 @@ def post_login(
   username: str = Form(..., max_length=16),
   password: str = Form(..., max_length=128),
   conn: sqlite3.Connection = Depends(get_db)
-):
+) -> dict[str, str]:
+  """Log in with username and password and return a session token. Raises 401 if either is wrong."""
   username = username.strip()
   row = select_user_by_username(username, conn)
   if row is None:
@@ -207,54 +209,73 @@ def post_logout(
   authorization: str | None = Header(None),
   user_id: str = Depends(get_current_user),
   conn: sqlite3.Connection = Depends(get_db)
-  ):
-    # get_current_user already returns 401 if missing, authorization is confirmed to be not None
-    assert authorization is not None 
-    raw_token = authorization[7:]
-    token_hash = hash_token(raw_token)
-    delete_session_by_token_hash(token_hash, conn)
-    logger.info(f"User logged out: {select_user_by_id(user_id, conn)['username']}")
+) -> None:
+  """Log out by deleting the current session."""
+  # get_current_user already returns 401 if missing, authorization is confirmed to be not None
+  assert authorization is not None 
+  raw_token = authorization[7:]
+  token_hash = hash_token(raw_token)
+  
+  username = get_username(user_id, conn)
 
-@app.get("/entries")
+  delete_session_by_token_hash(token_hash, conn)
+  logger.info(f"User logged out: {username}")
+
+@app.get("/entries", response_model=None)
 def get_entries(
   user_id: str = Depends(get_current_user), 
   conn: sqlite3.Connection = Depends(get_db)
-  ):
-  rows = conn.execute("""
+) -> list[sqlite3.Row]:
+  """List the logged-in user's entries that haven't expired, newest first."""
+  entry_rows = conn.execute("""
       SELECT id, type, name, mime_type, size, created_at, expires_at
       FROM entries WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC
     """, [user_id, int(datetime.now().timestamp())]).fetchall()
-  return rows
+  return entry_rows
   
-@app.get("/entries/{entry_id}")
+@app.get("/entries/{entry_id}", response_model=None)
 def get_entry_by_id(
   entry_id: str, 
   user_id: str = Depends(get_current_user), 
   conn: sqlite3.Connection = Depends(get_db)
-  ):
-  row = conn.execute("""
+) -> FileResponse | str:
+  """Get one of the logged-in user's entries.
+
+  Args:
+      entry_id (str): the entry to get
+      user_id (str): the logged-in user
+      conn (sqlite3.Connection): database connection
+
+  Returns:
+      FileResponse | str: the file download, or the text for text entries
+
+  Raises:
+      HTTPException: 404 if the entry is missing, expired, or its file is gone
+      HTTPException: 500 if the entry type is invalid
+  """
+  entry_row = conn.execute("""
     SELECT *
     FROM entries WHERE id = ? AND user_id = ? AND expires_at > ?
   """, [entry_id, user_id, int(datetime.now().timestamp())]).fetchone()
   
   # No entry exists for this entry_id
-  if not row:
+  if not entry_row:
     raise HTTPException(status_code=404, detail="Entry not found")
   
-  if row["type"] == "file":
-    file_path = UPLOADS_DIR / row["id"]
+  if entry_row["type"] == "file":
+    file_path = UPLOADS_DIR / entry_row["id"]
     
     if file_path.exists():
       # nosniff tells browser to use the type as given
-      return FileResponse(file_path, filename=row["name"], media_type=row["mime_type"],
+      return FileResponse(file_path, filename=entry_row["name"], media_type=entry_row["mime_type"],
                           headers={"X-Content-Type-Options": "nosniff"})
     else:
       logger.warning(f"File missing on disk for entry {entry_id}")
       raise HTTPException(status_code=404, detail="Entry not found. Was it removed?")
-  elif row["type"] == "text":
-    return row["text_content"]
+  elif entry_row["type"] == "text":
+    return entry_row["text_content"]
   
-  logger.error(f"Invalid entry type for entry {entry_id}: {row['type']}")
+  logger.error(f"Invalid entry type for entry {entry_id}: {entry_row['type']}")
   raise HTTPException(status_code=500, detail="Invalid entry type")
     
 
@@ -266,8 +287,25 @@ async def post_entries(
   ttl_minutes: int = Form(None, ge=1),
   user_id: str = Depends(get_current_user),
   conn: sqlite3.Connection = Depends(get_db)
-  ):
-  
+) -> dict[str, str]:
+  """Upload a text or file entry for the logged-in user.
+
+  Args:
+      type (str): "text" or "file"
+      file (UploadFile | None): the file, for file entries
+      text (str | None): the text, for text entries
+      ttl_minutes (int | None): minutes until it expires; uses the default if not given
+      user_id (str): the logged-in user
+      conn (sqlite3.Connection): database connection
+
+  Returns:
+      dict[str, str]: the new entry's id
+
+  Raises:
+      HTTPException: 400 if the file or text is missing
+      HTTPException: 413 if the file or text is over the limit
+      HTTPException: 422 if the TTL is above the max
+  """
   app_settings = select_app_settings(conn)
   if ttl_minutes is None:
     ttl_minutes = app_settings["default_ttl_minutes"]
@@ -343,8 +381,8 @@ async def post_entries(
     if stored_path:
       os.remove(stored_path)
     raise
-
-  username = select_user_by_id(user_id, conn)["username"]
+  
+  username = get_username(user_id, conn)
   
   logger.info(f"Entry uploaded: {type}, {size} bytes by {username}")
   return {"id": entry_id}
@@ -354,44 +392,45 @@ def delete_entry_by_id(
   entry_id: str, 
   user_id: str = Depends(get_current_user), 
   conn: sqlite3.Connection = Depends(get_db)
-  ):
-  row = conn.execute("""
+) -> None:
+  """Delete one of the logged-in user's entries (and its file). Raises 404 if not found."""
+  entry_row = conn.execute("""
     SELECT id, type FROM entries WHERE id = ? AND user_id = ?
   """, [entry_id, user_id]).fetchone()
 
-  if row is None:
+  if entry_row is None:
     raise HTTPException(status_code=404, detail="Entry not found")
+  
+  username = get_username(user_id, conn)
 
   # remove the file from disk; skips quietly if it's already gone
-  if row["type"] == "file":
+  if entry_row["type"] == "file":
     (UPLOADS_DIR / entry_id).unlink(missing_ok=True)
-
+  
   conn.execute("DELETE FROM entries WHERE id = ?", [entry_id])
   conn.commit()
   
-  username = select_user_by_id(user_id, conn)["username"]
-  logger.info(f"Entry deleted: {entry_id} ({row['type']}) by {username}")
+  logger.info(f"Entry deleted: {entry_id} ({entry_row['type']}) by {username}")
   
 @app.delete("/entries", status_code=204)
 def delete_entries(
   user_id: str = Depends(get_current_user), 
   conn: sqlite3.Connection = Depends(get_db)
-  ):
+) -> None:
+  """Delete all of the logged-in user's entries and their files."""
+  username = get_username(user_id, conn)
+  
   files = conn.execute(
     "SELECT id FROM entries WHERE user_id = ? AND type = 'file'", [user_id]
   ).fetchall()
+  
   for f in files:
     (UPLOADS_DIR / f["id"]).unlink(missing_ok=True)
 
   deleted = conn.execute("DELETE FROM entries WHERE user_id = ?", [user_id])
   conn.commit()
-  
-  username = select_user_by_id(user_id, conn)["username"]
+
   logger.info(f"All entries deleted ({deleted.rowcount}) by {username}")
-  
-
-
-
 
 @app.put("/app-settings", status_code=204)
 def put_app_settings(
@@ -399,8 +438,20 @@ def put_app_settings(
   value: int = Form(...),
   user_id: str = Depends(require_admin),
   conn: sqlite3.Connection = Depends(get_db)
-):
-  username = select_user_by_id(user_id, conn)["username"]
+) -> None:
+  """Change one app setting (admin only).
+
+  Args:
+      key (str): the setting name, must be in APP_SETTINGS_LIMITS
+      value (int): the new value, must be within that setting's limits
+      user_id (str): the admin making the change
+      conn (sqlite3.Connection): database connection
+
+  Raises:
+      HTTPException: 422 if the key is unknown, the value is out of bounds,
+          or the default TTL would be above the max TTL
+  """
+  username = get_username(user_id, conn)
   
   if key not in APP_SETTINGS_LIMITS:
     logger.warning(f"Unknown setting '{key}' change attempted by {username}")
@@ -420,6 +471,7 @@ def put_app_settings(
 
   update_app_setting(key, value, conn)
   logger.info(f"Setting '{key}' changed to {value} by {username}")
+
 
   
   
